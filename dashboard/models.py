@@ -8,7 +8,7 @@ from django.utils import timezone
 class Booking(models.Model):
     STATUS_CHOICES = [
         ('pending', 'Pending'),
-        ('wallet_credited', 'Wallet Credited'),
+        ('paid', 'Paid'),
         ('completed', 'Completed'),
         ('failed', 'Failed'),
     ]

@@ -1,6 +1,6 @@
 from rest_framework import serializers
 from dashboard.models import Booking
-from .models import CounsellorPayment
+from .models import CounsellorPayment, Rating
 
 class UpcomingSessionSerializer(serializers.ModelSerializer):
     user_name = serializers.SerializerMethodField()
@@ -36,3 +36,33 @@ class CounsellorPaymentSerializer(serializers.ModelSerializer):
         instance.session_duration = validated_data.get('session_duration', instance.session_duration)
         instance.save()
         return instance
+
+class RatingSerializer(serializers.ModelSerializer):
+    user = serializers.StringRelatedField()
+    counsellor = serializers.StringRelatedField()
+
+    class Meta:
+        model = Rating
+        fields = ['id', 'booking', 'user', 'counsellor', 'rating', 'comment', 'created_at']
+        read_only_fields = ['user', 'counsellor', 'created_at']
+
+    def validate(self, data):
+        """
+        Check that the user making the request is the one associated with the booking.
+        """
+        booking = data.get('booking')
+        request = self.context.get('request')
+        
+        if not request or not hasattr(request, 'user'):
+            raise serializers.ValidationError("Request context is missing.")
+
+        if booking.user != request.user:
+            raise serializers.ValidationError("You can only rate bookings that you have made.")
+            
+        if booking.status != 'completed':
+            raise serializers.ValidationError("You can only rate completed bookings.")
+            
+        if Rating.objects.filter(booking=booking).exists():
+            raise serializers.ValidationError("This booking has already been rated.")
+
+        return data

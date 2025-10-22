@@ -2,7 +2,7 @@ from rest_framework.views import APIView
 from rest_framework.response import Response
 from rest_framework.permissions import IsAuthenticated
 from dashboard.models import Booking
-from .serializers import UpcomingSessionSerializer, RecentActivitySerializer, CounsellorPaymentSerializer
+from .serializers import UpcomingSessionSerializer, RecentActivitySerializer, CounsellorPaymentSerializer, RatingSerializer
 from django.utils import timezone
 from userdetails.models import UserProfile
 from userdetails.serializers import UserProfileSerializer
@@ -11,13 +11,13 @@ from django.shortcuts import render
 # views.py
 from rest_framework.views import APIView
 from rest_framework.response import Response
-from rest_framework import status
+from rest_framework import status, viewsets, permissions
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.tokens import RefreshToken
 from django.contrib.auth import get_user_model
 from rest_framework import status
 from itertools import chain
-from .models import CounsellorPayment
+from .models import CounsellorPayment, Rating
 from django.utils import timezone
 from django.conf import settings
 import firebase_admin
@@ -38,11 +38,57 @@ from dashboard.serializers import BookingSerializer
 from channels.layers import get_channel_layer
 from asgiref.sync import async_to_sync
 from userdetails.auth_backends import FirebaseAuthentication
-
+from django.db.models import Avg
 
 
 logger = logging.getLogger(__name__)
 
+
+def update_counsellor_average_rating(counsellor_id):
+    """
+    Calculates and updates the average rating for a given counsellor.
+    """
+    counsellor_profile = UserProfile.objects.get(id=counsellor_id)
+    average = Rating.objects.filter(counsellor=counsellor_profile).aggregate(Avg('rating')).get('rating__avg')
+    counsellor_profile.average_rating = average or 0.0
+    counsellor_profile.save()
+
+
+class RatingViewSet(viewsets.ModelViewSet):
+    """
+    API endpoint that allows users to create and view ratings.
+    """
+    queryset = Rating.objects.all()
+    serializer_class = RatingSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        """
+        Optionally restricts the returned ratings to a given counsellor,
+        by filtering against a `counsellor_id` query parameter in the URL.
+        """
+        queryset = self.queryset
+        counsellor_id = self.request.query_params.get('counsellor_id')
+        if counsellor_id is not None:
+            queryset = queryset.filter(counsellor__id=counsellor_id)
+        return queryset
+
+    def perform_create(self, serializer):
+        """
+        Automatically set the user and counsellor based on the booking.
+        Then, update the counsellor's average rating.
+        """
+        booking = serializer.validated_data['booking']
+        rating = serializer.save(user=self.request.user, counsellor=booking.counsellor)
+        
+        # Update the average rating for the counsellor
+        update_counsellor_average_rating(booking.counsellor.id)
+
+    def get_serializer_context(self):
+        """
+        Pass the request context to the serializer.
+        """
+        return {'request': self.request}
 
 class UpcomingSessionsView(APIView):
     permission_classes = [IsAuthenticated]
@@ -168,11 +214,13 @@ class CounsellorStatusView(APIView):
     def post(self, request):
         try:
             counsellor = UserProfile.objects.get(user=request.user)
-            counsellor.is_active = not counsellor.is_active
-            counsellor.save()
+            new_status = request.data.get('status')
+            if new_status is not None:
+                counsellor.is_active = new_status
+                counsellor.save()
             return Response({'is_active': counsellor.is_active})
         except UserProfile.DoesNotExist:
-            return Response({'error': 'Counsellor profile not found'}, status=status.HTTP_404_NOT_FOUND)  
+            return Response({'error': 'Counsellor profile not found'}, status=status.HTTP_404_NOT_FOUND)    
         
         
 
@@ -235,6 +283,3 @@ class ActiveBookingView(APIView):
                 {'error': 'Failed to get active booking'},
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR
             )
-
-
-                      

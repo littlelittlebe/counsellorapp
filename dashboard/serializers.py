@@ -26,12 +26,12 @@ class CallRequestSerializer(serializers.ModelSerializer):
 class WalletSerializer(serializers.ModelSerializer):
     class Meta:
         model = Wallet
-        fields = ['balance', 'extra_minutes', 'created_at', 'updated_at']
+        fields = ['id', 'user', 'extra_minutes', 'created_at', 'updated_at']
 
 class WalletTransactionSerializer(serializers.ModelSerializer):
     class Meta:
         model = WalletTransaction
-        fields = ['amount', 'transaction_type', 'description', 'created_at', 'related_booking']
+        fields = ['id', 'wallet', 'minutes', 'transaction_type', 'description', 'created_at', 'related_booking']
 
 class WalletExtraMinutesSerializer(serializers.ModelSerializer):
     class Meta:

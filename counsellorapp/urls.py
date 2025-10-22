@@ -1,10 +1,23 @@
-from django.urls import path
+from django.urls import path, include
+from rest_framework.routers import DefaultRouter
+from .views import (
+    UpcomingSessionsView, 
+    RecentActivityView, 
+    CounsellorProfileView, 
+    CounsellorPaymentSettingsView,
+    CounsellorPaymentDetailView,
+    CounsellorStatusView,
+    ActiveBookingView,
+    RatingViewSet
+)
 
-from .views import UpcomingSessionsView, RecentActivityView, CounsellorProfileView, CounsellorPaymentSettingsView,CounsellorPaymentDetailView,CounsellorStatusView,ActiveBookingView
+# Create a router and register our viewsets with it.
+router = DefaultRouter()
+router.register(r'ratings', RatingViewSet, basename='rating')
 
-from rest_framework_simplejwt.views import TokenRefreshView
-
+# The API URLs are now determined automatically by the router.
 urlpatterns = [
+    path('', include(router.urls)),
     path('upcoming-sessions/', UpcomingSessionsView.as_view(), name='upcoming-sessions'),
     path('recent-activity/', RecentActivityView.as_view(), name='recent-activity'),
     path('counsellor-profile/', CounsellorProfileView.as_view(), name='counsellor-profile'),

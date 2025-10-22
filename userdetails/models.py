@@ -112,6 +112,7 @@ class UserProfile(models.Model):
     firebase_uid = models.CharField(max_length=255, blank=True, null=True, unique=True)
     razorpay_contact_id = models.CharField(max_length=100, blank=True, null=True)
     razorpay_fund_account_id = models.CharField(max_length=100, blank=True, null=True)
+    average_rating = models.FloatField(default=0.0)
     fcm_token = models.CharField(max_length=255, blank=True, null=True)
    
     def clean(self):
@@ -151,31 +152,27 @@ class OTPAttempt(models.Model):
 
 class Wallet(models.Model):
     user = models.OneToOneField(User, on_delete=models.CASCADE, related_name='wallet')
-    balance = models.DecimalField(max_digits=10, decimal_places=2, default=0.00)
-    extra_minutes = models.IntegerField(default=0) # New field for extra minutes
+    extra_minutes = models.IntegerField(default=0) # This field stores the balance of unused minutes
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 
     def __str__(self):
-        return f"Wallet for {self.user.username}: {self.balance}"
+        return f"Wallet for {self.user.phone_number}: {self.extra_minutes} minutes"
 
 class WalletTransaction(models.Model):
     TRANSACTION_TYPES = [
-        ('DEPOSIT', 'Deposit'),
-        ('TRANSFER', 'Transfer'),
-        ('WITHDRAWAL', 'Withdrawal'),
-        ('EXTRA_MINUTES_CREDIT', 'Extra Minutes Credit'), # New transaction type
+        ('EXTRA_MINUTES_CREDIT', 'Extra Minutes Credit'),
     ]
 
     wallet = models.ForeignKey(Wallet, on_delete=models.CASCADE, related_name='transactions')
-    amount = models.DecimalField(max_digits=10, decimal_places=2)
+    minutes = models.IntegerField() # The number of minutes being credited
     transaction_type = models.CharField(max_length=20, choices=TRANSACTION_TYPES)
     description = models.CharField(max_length=255)
     created_at = models.DateTimeField(auto_now_add=True)
     related_booking = models.ForeignKey('dashboard.Booking', on_delete=models.SET_NULL, null=True, blank=True)
 
     def __str__(self):
-        return f"{self.transaction_type} of {self.amount} for {self.wallet.user.username}"    
+        return f"{self.transaction_type} of {self.minutes} minutes for {self.wallet.user.phone_number}"    
 
     
     

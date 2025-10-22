@@ -207,27 +207,14 @@ class VerifyPaymentView(APIView):
                 with transaction.atomic():
                     booking = Booking.objects.get(order_id=razorpay_order_id)
                     booking.razorpay_payment_id = razorpay_payment_id
-                    booking.status = 'wallet_credited'
+                    booking.status = 'paid'
                     booking.save()
 
-                    wallet, created = Wallet.objects.get_or_create(user=booking.user)
-                    wallet.balance = Decimal(wallet.balance) + booking.amount
-                    wallet.save()
-
-                    WalletTransaction.objects.create(
-                        wallet=wallet,
-                        amount=booking.amount,
-                        transaction_type='DEPOSIT',
-                        description=f"Payment for booking {booking.id}",
-                        related_booking=booking
-                    )
-
-                    logger.info(f"Payment credited to wallet for booking {booking.id}, order_id: {razorpay_order_id}")
+                    logger.info(f"Payment verified for booking {booking.id}, order_id: {razorpay_order_id}")
                     return Response(
                         {
                             'booking_id': booking.id,
-                            'status': 'Payment Successful',
-                            'wallet_balance': wallet.balance
+                            'status': 'Payment Successful'
                         },
                         status=status.HTTP_200_OK
                     )
@@ -311,6 +298,23 @@ class InitiateCallView(APIView):
         if not app_id or not server_secret:
             return Response({'error': 'Video call service not configured'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
+        # Ensure app_id is an integer
+        try:
+            app_id = int(app_id)
+        except (ValueError, TypeError):
+            logger.error(f"Invalid ZEGO_APP_ID format: {app_id}")
+            return Response({'error': 'Invalid Zego App ID configuration'}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
+
+        # Create or get call request
+        call_request, created = CallRequest.objects.get_or_create(
+            booking=booking,
+            defaults={
+                'counsellor': booking.counsellor,
+                'user': booking.user,
+                'status': 'PENDING'
+            }
+        )
+
         # Generate token for user
         user_payload_data = {
             'room_id': room_id,
@@ -318,6 +322,7 @@ class InitiateCallView(APIView):
             'stream_id_list': []
         }
         user_payload = json.dumps(user_payload_data)
+        logger.debug(f"Generating user token with app_id={app_id}, user_id={user_id}, payload={user_payload}")
         user_token_info = generate_token04(
             app_id=app_id,
             user_id=user_id,
@@ -327,7 +332,9 @@ class InitiateCallView(APIView):
         )
 
         if user_token_info.error_code != ERROR_CODE_SUCCESS:
+            logger.error(f"User token generation failed: {user_token_info.error_message}")
             return Response({'error': f"User token generation failed: {user_token_info.error_message}"}, status=status.HTTP_400_BAD_REQUEST)
+        logger.debug(f"User token generated: {user_token_info.token}")
 
         # Generate token for counsellor
         counsellor_payload_data = {
@@ -336,6 +343,7 @@ class InitiateCallView(APIView):
             'stream_id_list': []
         }
         counsellor_payload = json.dumps(counsellor_payload_data)
+        logger.debug(f"Generating counsellor token with app_id={app_id}, user_id={counsellor_user_id}, payload={counsellor_payload}")
         counsellor_token_info = generate_token04(
             app_id=app_id,
             user_id=counsellor_user_id,
@@ -345,7 +353,9 @@ class InitiateCallView(APIView):
         )
 
         if counsellor_token_info.error_code != ERROR_CODE_SUCCESS:
+            logger.error(f"Counsellor token generation failed: {counsellor_token_info.error_message}")
             return Response({'error': f"Counsellor token generation failed: {counsellor_token_info.error_message}"}, status=status.HTTP_400_BAD_REQUEST)
+        logger.debug(f"Counsellor token generated: {counsellor_token_info.token}")
 
         # Send FCM notification to counsellor
         if counsellor.fcm_token:
@@ -495,12 +505,9 @@ class EndCallView(APIView):
 
         try:
             booking = Booking.objects.get(id=booking_id)
-            if booking.status != 'wallet_credited':
-                logger.error(f"Booking {booking_id} is not in wallet_credited state")
+            if booking.status != 'paid':
+                logger.error(f"Booking {booking_id} is not in 'paid' state")
                 return Response({'error': 'Invalid booking state'}, status=status.HTTP_400_BAD_REQUEST)
-
-            user_wallet = Wallet.objects.get(user=booking.user)
-            counsellor_wallet, created = Wallet.objects.get_or_create(user=booking.counsellor.user)
 
             # Calculate extra minutes for unused time
             session_duration = Decimal(str(booking.session_duration)) # Ensure Decimal type
@@ -508,45 +515,15 @@ class EndCallView(APIView):
             time_remaining = max(Decimal('0.00'), session_duration - actual_duration)
             extra_minutes_to_credit = int(time_remaining) # Convert to integer minutes
 
-            # Transfer full booking amount to counsellor (as per new requirement)
-            amount_to_transfer_to_counsellor = booking.amount
-
-            # Ensure user has enough balance for the full booking amount
-            # This check might be redundant if payment is already handled at booking creation
-            # but kept for safety.
-            if user_wallet.balance < amount_to_transfer_to_counsellor:
-                logger.error(f"Insufficient balance in user wallet for booking {booking.id} to cover full amount")
-                return Response({'error': 'Insufficient wallet balance to cover full session cost'}, status=status.HTTP_400_BAD_REQUEST)
-
-            # Transfer funds
-            user_wallet.balance -= amount_to_transfer_to_counsellor
-            counsellor_wallet.balance += amount_to_transfer_to_counsellor
-            user_wallet.save()
-            counsellor_wallet.save()
-
-            # Log transactions for fund transfer
-            WalletTransaction.objects.create(
-                wallet=user_wallet,
-                amount=amount_to_transfer_to_counsellor,
-                transaction_type='TRANSFER',
-                description=f"Transfer to counsellor for booking {booking.id} (full session cost)",
-                related_booking=booking
-            )
-            WalletTransaction.objects.create(
-                wallet=counsellor_wallet,
-                amount=amount_to_transfer_to_counsellor,
-                transaction_type='DEPOSIT',
-                description=f"Received from user for booking {booking.id} (full session cost)",
-                related_booking=booking
-            )
-
             # Credit extra minutes if applicable
             if extra_minutes_to_credit > 0:
+                user_wallet, created = Wallet.objects.get_or_create(user=booking.user)
                 user_wallet.extra_minutes += extra_minutes_to_credit # Add extra minutes to user's wallet
                 user_wallet.save()
+                
                 WalletTransaction.objects.create(
                     wallet=user_wallet,
-                    amount=Decimal(str(extra_minutes_to_credit)), # Store minutes as amount for transaction log
+                    minutes=extra_minutes_to_credit,
                     transaction_type='EXTRA_MINUTES_CREDIT',
                     description=f"Credited {extra_minutes_to_credit} extra minutes for unused session time for booking {booking.id}",
                     related_booking=booking
@@ -560,16 +537,14 @@ class EndCallView(APIView):
             # Update CallRequest status
             call_request = CallRequest.objects.filter(booking=booking).first()
             if call_request:
-                call_request.status = 'COMPLETED'
+                call_request.status = 'ENDED' # Use a more descriptive status like 'COMPLETED' or 'ENDED'
                 call_request.ended_at = timezone.now()
                 call_request.save()
 
-            logger.info(f"Call ended, funds transferred, and extra minutes processed for booking {booking_id}")
+            logger.info(f"Call ended and extra minutes processed for booking {booking_id}")
             return Response({
-                'status': 'Call ended, funds transferred, and extra minutes processed',
+                'status': 'Call ended and extra minutes processed',
                 'booking_id': booking.id,
-                'user_wallet_balance': user_wallet.balance,
-                'counsellor_wallet_balance': counsellor_wallet.balance,
                 'extra_minutes_credited': extra_minutes_to_credit
             }, status=status.HTTP_200_OK)
 
@@ -612,7 +587,7 @@ class WalletView(APIView):
         except Wallet.DoesNotExist:
             logger.warning(f"No wallet found for user {request.user.id}")
             return Response({
-                'wallet': {'balance': 0.00},
+                'wallet': {'extra_minutes': 0.00},
                 'transactions': []
             }, status=status.HTTP_200_OK)
         except Exception as e:
@@ -785,6 +760,7 @@ class CallStatusView(APIView):
             action = request.data.get('action')
             timestamp = request.data.get('timestamp')
 
+            logger.info(f"CallStatusView received data: {request.data}")
             if not all([booking_id, user_role, action]):
                 return Response(
                     {'error': 'Missing required fields'}, 
@@ -1005,6 +981,7 @@ class EndCallSessionView(APIView):
     
     def post(self, request):
         try:
+            logger.info(f"EndCallSessionView received data: {request.data}")
             booking_id = request.data.get('booking_id')
             ended_by = request.data.get('ended_by', 'user')  # 'user' or 'counsellor'
             
@@ -1035,25 +1012,31 @@ class EndCallSessionView(APIView):
             call_request.ended_at = timezone.now()
             call_request.save()
 
-            # Send notifications via WebSocket
-            channel_layer = get_channel_layer()
-            if channel_layer:
-                group_name = f'call_{booking_id}'
-                end_notification = {
-                    'type': 'call_ended',
-                    'booking_id': booking_id,
-                    'call_request_id': call_request.id,
-                    'ended_by': ended_by,
-                    'timestamp': timezone.now().isoformat()
-                }
+            # --- FCM Notification Logic ---
+            other_party_profile = None
+            if ended_by == 'user':
+                # User ended, notify counsellor
+                other_party_profile = booking.counsellor
+            elif ended_by == 'counsellor':
+                # Counsellor ended, notify user
+                other_party_profile = booking.user.profile # Assuming User has a profile relation
 
-                async_to_sync(channel_layer.group_send)(
-                    group_name,
-                    {
-                        'type': 'call_notification',
-                        'message': end_notification
-                    }
-                )
+            if other_party_profile and other_party_profile.fcm_token:
+                try:
+                    message = messaging.Message(
+                        data={
+                            'type': 'call_ended',
+                            'booking_id': str(booking_id),
+                            'ended_by': ended_by,
+                            'message': 'The call has been ended by the other party.'
+                        },
+                        token=other_party_profile.fcm_token,
+                    )
+                    response = messaging.send(message)
+                    logger.info(f"FCM 'call_ended' notification sent to {other_party_profile.user.phone_number}: {response}")
+                except Exception as e:
+                    logger.error(f"Failed to send FCM notification for booking {booking_id}: {str(e)}")
+            # --- End FCM Notification Logic ---
 
             return Response({
                 'status': 'success',
